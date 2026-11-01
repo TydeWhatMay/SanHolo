@@ -660,7 +660,8 @@ san-holo version
 
 3. **Go live** when you're comfortable: click the **STOPPED** pill in the
    top bar, click **Start**, then **Go live** — or start with
-   `san-holo serve -live`.
+   `san-holo serve -live`. If you stop the bot from the Bridge, it stays
+   stopped after a restart, even with `-live`, until you start it again.
 
 ## Keep it running (Linux, systemd)
 
@@ -905,7 +906,7 @@ truncated and your API token is never logged. The default is `off`.
 
 `serve -hosted`, `-hosted-allow-any-bind`, `-hosted-tenant`,
 `-hosted-proxy-pubkey`, `-hosted-vapid-public-key`, `-hosted-alert-url`, `-hosted-alert-identity-file`,
-`-credentials-source` and the `-qm-*` flags are for the
+`-metrics-addr`, `-credentials-source` and the `-qm-*` flags are for the
 hosted service only; without `-hosted` they do nothing and all but `-hosted`
 itself are refused.
 
