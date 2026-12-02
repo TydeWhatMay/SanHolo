@@ -10,10 +10,19 @@ to watch what it's doing.
 
 ## What it does
 
+- **Takes up to three actions a tick**, each from a different job, so busy
+  mining never crowds out scanning or hauling. The extra actions plan from
+  the same game state the poller already read (no extra reads), and only
+  while the API's per-minute budget has 40 or more requests left.
 - **Mines** the belt resources your current build goal actually needs, and
   adapts as resources deplete; opens new sites with survey drones; consolidates
   loot home with transport drones. Salvage is mined rares first, then the
   minor resources home is not in surplus of, and transports load rares first.
+  A spent salvage field is not tried again, and with the Keep miners busy goal
+  on, miners left with nothing to mine in a system without a belt are brought
+  home in a cargo vessel (without one, only when the ship is already there).
+  A system miners were brought home from gets no more for a day, and a field
+  paused for review does not hold up work at the others.
   Any home-system stockpile holding rares is hauled home even when no salvage
   report names it, and in other systems a free transport carries stranded
   rares to the stop your cross-system haul names there (else that system's
@@ -51,9 +60,11 @@ to watch what it's doing.
   ferry is only armed for at least three miners.
 - **Stays out of systems another player has claimed.** A system hub locks its
   system's belts and salvage to its owner. The first time the game refuses a
-  `start_mining` with "Mining restricted - system claimed", SanHolo remembers
-  that system for a week (across restarts) and stops starting miners there,
-  ferrying miners to it, crewing it with the cargo vessel, mining it as a
+  `start_mining` with "Mining restricted - system claimed" (or a ward:
+  "resource extraction is restricted"), SanHolo remembers
+  that system for a week (across restarts), renews the week on the next
+  refusal once it lapses, and stops starting miners there, mining its
+  salvage, ferrying miners to it, crewing it with the cargo vessel, mining it as a
   supply source, or flying to validate it. It also stops surveying there:
   no `search` from survey drones or belt surveyors, no new survey drones
   deployed or printed, and a survey controller there adopts nothing, sets no
@@ -69,14 +80,69 @@ to watch what it's doing.
   miners still stand there SanHolo tries one `start_mining` again, and a
   fresh refusal starts a new week (a lifted claim is picked up this way).
 - **Keeps the home belt's five site slots worked.** A belt holds at most five
-  active sites, and each needs a survey drone searching or tracking it; survey
-  controllers do not count. When fewer than five drones are working the home
-  belt and no idle drone is waiting to be tasked, SanHolo queues one survey
+  active sites, and each needs a survey drone or belt surveyor searching or
+  tracking it; survey controllers do not count. Free belt surveyors take the
+  slots first, since they find sites faster and up to four times larger: a
+  survey controller gives up as many drones as there are belt surveyors to
+  replace them, letting go of searching drones as well as idle ones (a
+  tracking drone keeps its site). When fewer than five slots are covered and
+  no idle drone is waiting to be tasked, SanHolo queues one survey
   drone at a time on the home autofactory, adopted straight into a home survey
   controller, up to five plus the two kept free for exploration, counting
-  prints already queued.
+  prints already queued. A system's survey controllers keep at most five
+  drones per belt; idle ones past that are released, so `expand` can carry
+  them to other systems.
 - **Explores** the system: scans all planets and moons, surfaces new
   resource sites, salvages, and location events as they appear.
+- **Previews the trip to the simulation datacentres** (`sim-route-probe`):
+  once, while your vessel is idle at home, it asks the game how long the
+  trip to MIRFAKA's entry point and its datacentre would take (a dry run;
+  the ship never moves) and keeps the answer, or the refusal, across
+  restarts. A second replicant you run an errand for asks the same about
+  the DELTA datacentre. `/state.json` lists the results under `SimRoutes`.
+- **Runs speed trials** (`speed-trials`), only when you create the job
+  (`POST /actions/job kind=speed-trials`): it asks you first, showing the
+  trip, the compute cores it will print and the simulations it will run,
+  and does nothing before you approve. Then it prints the cores at home
+  (within your reserve floors; the ship is free for other jobs while they
+  wait in the print queue), stows them and a beacon, flies to the
+  datacentre, anchors the system, enters each scenario once and brings the
+  ship home with your board places. While your replicant is plugged into a
+  simulation the bot plans nothing (it could command nothing anyway), the
+  header pill reads SIMULATING, and a run that overruns its time limit by
+  30 minutes asks for help. When the bot runs live (`serve -live`), a
+  simulation player plays each run for you (scan, fly to the richest belt,
+  deploy the drones, keep them mining, all on one resource when the goal
+  counts a single stockpile, and the survey drone opening a new site
+  whenever the belt runs out of open ones);
+  without it the run waits out its time limit. Either way the bot notices
+  the end and carries on.
+- **Surveys planets in your other systems** (`planet-survey`): an idle
+  survey drone in a system you command, other than the one your vessel is
+  in, flies to each unscanned planet there (intelligent-life planets
+  first) and scans it. A planet scan is
+  the only way to find life, and intelligent life is where location events
+  come from. Each system's planet list is saved, so scanning picks up
+  straight after a restart. Planet scans get a free drone before belt
+  searching does;
+  adopted, held, reserved and
+  job-leased drones are never borrowed.
+  Where a commanded system has unscanned planets and no survey drone of
+  yours free to scan them (one holding a belt site is not), the `expand`
+  goal carries up to three spare home survey drones
+  there and leaves them idle for these scans, systems with unscanned
+  intelligent life first, those with only plain planets after every belt.
+  A run that found nothing to carry does not count toward its daily cap.
+  When you own a cargo vessel, `expand` carries its survey drones in that,
+  not in your flagship: while the flagship is in flight nothing in your
+  fleet can be commanded, so a run that flew it stopped all your mining
+  and hauling for the length of the trip. The cargo vessel comes home,
+  loads the spares at the home belt, flies out, drops them and returns,
+  and the flagship stays put. If the cargo vessel is out of command reach
+  the run waits for it. Without a cargo vessel the flagship carries, as
+  before, and a run always finishes in the ship it started with.
+  While a job holds the vessel, nothing prints an autofactory on it, and a
+  run waits out any print already under way before it travels.
 - **Scouts** nearby stars with the home vessel once your account is mature
   enough to support it safely. It now prefers the best nearby unexplored
   system, not just the nearest, and always returns home after the scan-and-
@@ -96,14 +162,17 @@ to watch what it's doing.
   one more so that the existing beacon becomes spare, rather than stalling.
   It never prints repeatedly while waiting for a beacon to appear in vessel
   cargo. A temporary nearby-star
-  refresh failure no longer clears the persisted colonisation target.
+  refresh failure no longer clears the persisted colonisation target. It only
+  picks worlds on the game's nearby-star list, and drops a target of its own
+  that falls off that list instead of holding the vessel for it.
 - **Salvages** discovered wreck sites automatically.
 - **Repairs** worn drones via maintenance drones before the wear costs
   you mining throughput.
 - **Stations a maintenance drone wherever you mine.** A system with your
   mining drones and no maintenance drone gets one, carried in the vessel's
   hold from a system that holds two or more (a system's last one never
-  leaves). It rides along with a mining ferry already going there, or, when
+  leaves). It rides along with a mining ferry loading for there (a drone
+  whose ferry leaves without it goes back where it stood at home), or, when
   that system's miners are worn down to 20 percent capacity or less, the idle
   vessel makes the trip itself while no directive is set, deploys the drone,
   sets it patrolling and flies home. Systems with the most worn miners go
@@ -126,6 +195,18 @@ to watch what it's doing.
   system with no asteroid belt it also brings home each mining controller
   left holding no drone and deploys it at home. If the hold is full of other
   cargo it stops and clears the directive instead of holding the ship.
+- **Keeps the flagship home while it moves miners.** While your flagship is
+  in flight the game refuses every command to your fleet, so a run that flew
+  it stopped all your mining and hauling for the trip. When you own a cargo
+  vessel, `ferry-miners`, `recall-miners` and `expand` carry their cargo in
+  that instead and the flagship stays put. A device not standing beside the
+  cargo vessel cruises to it first, then is stowed (the flagship loads with
+  `recall`, which only ever returns a device to the replicant's own ship). A
+  run finishes in the ship it started with; one whose cargo vessel is out of
+  command reach (not merely in flight) waits for it, and after six hours
+  without it ends and asks for help. A device the cargo vessel refuses is
+  left for 30 minutes while the run takes the next. Without a cargo vessel
+  the flagship carries, as before.
 - **Withdraws miners a system cannot use.** With the ship at home and no
   directive set, SanHolo arms `recall-miners` itself for a system you command
   that either another player has claimed (every idle miner comes home) or
@@ -140,9 +221,10 @@ to watch what it's doing.
   with whatever it carries, so asteroid defence can act; while the threat
   lasts the ship does not leave home, and a threat in the remote system the
   ship stands in pauses the run there.
-- **Stops mining an exhausted belt.** When the game reports a belt
-  exhausted, SanHolo stops sending drones to it until a survey reopens it,
-  instead of retrying it every few seconds.
+- **Stops mining an exhausted belt.** When the game reports a belt or a
+  resource exhausted, SanHolo stops sending drones to it instead of retrying
+  it every few seconds, and puts them back to work as soon as a later reading
+  of a remote belt shows fresh sites.
 - **Ferries idle miners to where the work is.** When a system you can command
   has a mining controller and salvage waiting but no drones, SanHolo loads idle
   miners into a cargo vessel and sends them, releasing each from its home
@@ -164,15 +246,28 @@ to watch what it's doing.
   devices actually report back in range.
 - **Keeps every commandable belt watched.** A system you can command whose
   belt has nothing searching gets its own idle belt surveyors or survey drones
-  sent to the belt to open new sites. It works only with what is already
-  there, or a spare drone in the ship's hold when the ship is already in that
-  system; it never prints, never moves the ship, and never sends a scanner to
-  a system you cannot yet command.
+  sent to the belt to open new sites. Once a belt is watched, its other idle
+  survey drones search too while the belt has a free site slot, keeping one
+  back while that system still has planets to scan (or, where the ship is,
+  for exploration). Idle belt surveyors are sent before any survey drone,
+  in every system. Nothing is sent to search a belt already holding five
+  sites, and when the game refuses a search there for the site limit (it
+  counts sites a reading does not list), every scanner stays off that belt
+  for 10 minutes; any other refused search keeps that scanner out for 30.
+  While an idle belt surveyor waits in the ship's system, the ship's own
+  survey drones leave the next free slot to it. It works
+  only with what is already there, or a spare drone in the ship's hold when
+  the ship is already in that system; it never prints, never moves the ship,
+  and never sends a scanner to a system you cannot yet command.
 - **Keeps every system commandable.** While a comms delivery is in flight the
   bot holds a `presence` directive naming the target system, so nothing else
   redirects the ship mid-crossing. The directive clears itself the moment that
   system can be commanded, and you can see it in the Bridge's jobs panel
-  alongside any directive you set yourself.
+  alongside any directive you set yourself. A `presence` job you create
+  yourself may also name a system where you have nothing yet, to bring it
+  into your network: the ship carries a beacon and a relay there and deploys
+  them. Name a location (`BALEL-4-L4`) to say where the ship should stop;
+  name only the system and it uses the star's entry point.
 - **Keeps every system commandable.** A beacon lets you *see* a system; only a
   relay or hub lets you *command* one. SanHolo tracks both per star, and when a
   system holds devices you cannot reach, it builds a comms kit, carries it
@@ -188,7 +283,7 @@ to watch what it's doing.
   hour, and when it covers less than two days of upkeep the idle cargo
   freighter collects one load at home (in the hub's own upkeep ratio when the
   game reports it, else 83 carbon : 143 structural), delivers it and flies
-  home. It never takes home carbon below 1,000 or structural below 2,000,
+  home. An idle, empty freighter left in another system is flown home first. It never takes home carbon below 1,000 or structural below 2,000,
   only starts with the freighter idle and empty at home while no
   cross-system haul or trade expedition is using it (a `hub-deploy` run only
   takes it for its final drop, which waits for an upkeep trip), makes at most one trip per hub a day and three a week, and asks
@@ -196,7 +291,9 @@ to watch what it's doing.
   the weekly cap is reached. If home is at its floor for a resource the hub
   itself is short of, it sends no short load and asks for help naming that
   resource. While a cross-system haul or trade expedition holds the freighter
-  and a hub with its shield down is under the line, it asks for help. A
+  and a hub with its shield down is under the line, it asks for help, and
+  takes that request down itself once the freighter is free or the hub is
+  fed. A
   refused freighter command waits 10 minutes before the same step is tried
   again, and three refused loads in six hours stop new trips and ask for
   help. A trip that cannot deliver within a day brings its load home. The cockpit's Comms Network menu lists each remote hub with
@@ -233,7 +330,12 @@ to watch what it's doing.
   its sources in systems with a comms anchor, once those hold at least 100 of
   the named resources summed across them, and is checked at most every 30
   minutes; the standing line keeps every source, so one that gains an anchor
-  rejoins on the next re-arm.
+  rejoins on the next re-arm. Planets where your salvage drones left output,
+  in any system you hold a comms anchor in beyond home, join the line
+  automatically, so a newly claimed system's rares come home without editing
+  it; a planet whose salvage is used up and whose stockpile reads empty of
+  what the line hauls drops out. A line you name in the `keep-supply-line`
+  goal stays exactly as written.
 - **Diverts incoming asteroids** before impact: prints propulsors,
   deploys + activates them at the asteroid, drops a beacon at the
   impact target once diverted. Active in-system asteroids at or above
@@ -241,6 +343,12 @@ to watch what it's doing.
   high-certainty scramble. Once a rock in your home system is diverted,
   idle propulsors left on it cruise back to your home base one at a time,
   ready for the next threat, instead of sitting on the finished asteroid.
+  A propulsor is queued on the local autofactory only when that factory's
+  current print ends before the impact; otherwise your replicant prints it.
+  Queued propulsors for a rock that was diverted or has hit are dropped
+  from the queue. An asteroid your hubs report in another system you
+  command is read too, and an idle propulsor already in that system is
+  sent to it.
 - **Drives in-game AMI controllers** (transport, survey, mining) so the
   Replicant Space AI handles routine hauling, surveying, and resource
   gathering for you. If home-system mining or survey drones get stranded
@@ -409,7 +517,11 @@ to watch what it's doing.
   screens. **Jobs** (`O`) has your Goals (the current objective, every
   goal with its settings and the pause switch, a directive order for every
   directive kind plus Clear, each with its preview, the strategy switches
-  and the copilot), Progress (growth, rankings, achievements) and History
+  and the copilot), Progress (growth, rankings, achievements, the game's
+  current events with where to go and the reward, read every 30 minutes,
+  and every planet where a scan showed intelligent or spacefaring life,
+  the life reputation events come from; both are kept across restarts)
+  and History
   (what finished, failed or was cancelled in the last two weeks).
   **Settings** (the gear beside SanHolo top left, then "All settings")
   has your name, language and home base, a high-contrast and larger-text
@@ -708,6 +820,7 @@ san-holo catalog ...      # query the offline discovery catalog
                           # (unsalvaged | best <res> | events | history | depleted)
 san-holo clone            # dry-run cost report for cloning a second replicant
 san-holo clone -confirm   # execute the clone bootstrap prints
+san-holo station-jobs ... # arm (or -off) the station-jobs runner
 ```
 
 Run `san-holo` with no args for the full flag list.
@@ -787,7 +900,9 @@ days after their last change.
 
 Every directive is a job, kept in the catalog, so jobs and what they hold
 survive a restart. Up to three jobs run at once. `hub-deploy`,
-`fetch-attached` and `cross-system-haul` can run beside other jobs; every
+`fetch-attached`, `deliver` and `cross-system-haul` can run beside other
+jobs (a `deliver` order for stowable devices takes the vessel only when it
+is free); every
 other kind needs the vessel and runs alone, so a second one waits
 (`queued`, waiting for `role:vessel`, naming the job that holds it).
 `Leases` shows which job holds the vessel and which devices: a haul holds
@@ -811,10 +926,11 @@ ledger `GoalSpend`), and the bot seeds a fresh catalog with these:
 | `resource-reserve` | on, floors rares 150 / carbon 1,000 / structural 2,000 | No bot spend takes home stock below a floor: hub prints, hub upkeep loads, maintenance drone prints and routine rares prints all read it. A floor you leave out of an edit keeps its default. |
 | `claim-systems` | off | Places your system hub in mining systems: prints one (`print-hub` job, cost reserved against home stock until the print starts; the game takes it then, and a print that has not started in 24 hours asks for help naming what the autofactory waits for) and chains a `hub-deploy` job that starts when the hub stands idle at home, then the next system. `max_total` counts every system hub you own (placed anywhere, including the home system, in flight or waiting at home), hubs printing and prints pending; `max_per_week` and `rares_budget_per_week` are checked against the ledger, so a restart cannot lift them. `order` is `"ranked"` (mining intel) or a list of systems; home, claimed systems, systems with any hub, excluded ones and ones commands cannot reach are never targeted. A hub you print or deploy by hand gets its deploy job too, never a duplicate. |
 | `keep-hubs-supplied` | on, `days_cover` 2, `max_trips_per_week` 3 | Every upkeep delivery to a remote hub is a `hub-upkeep` job that leases the freighter until it is home. |
-| `keep-miners-busy` | off, `max_ferries_per_day` 2, `accept` empty | Acts on the mining drones' idle reasons. Idle home miners whose reason names a belt of ours with room (a fresh site reading, a relay or hub of ours commanding there, nobody else's claim) are ferried there as a `ferry-miners` job; miners stranded in a claimed system come home as a `recall-miners` job (a belt-less system only when the vessel is already there). One move at a time, never while another job or an asteroid holds the vessel, a maintenance-station trip flies it or it is away from home; the home salvage reserve of miners stays. When nothing can move the goal says why (`no_room`, `home_reserve`, `daily_cap`...). `accept` lists idle reasons to leave alone. While it is on, `mining-network` stops arming ferries and claimed-system withdrawals itself. `clear_sites` (empty by default; `*` for every belt) lists belts where idle miners mine whatever is left, surplus included: a site stays active, and holds one of the belt's five slots, until every resource on it is gone, so mining the leftovers lets the sites close and survey open fresh ones; when a resource worth mining comes back, the miners move onto it. The vessel's own belt is left to the mining strategy. |
+| `keep-miners-busy` | off, `max_ferries_per_day` 2, `accept` empty | Acts on the mining drones' idle reasons. Idle home miners whose reason names a belt of ours with room (a fresh site reading, a relay or hub of ours commanding there, nobody else's claim) are ferried there as a `ferry-miners` job; miners stranded in a claimed system come home as a `recall-miners` job, as do miners in a belt-less system when a cargo vessel can fetch them (with only the flagship, a belt-less system waits until it is already there). One move at a time, never while another job or an asteroid holds the vessel, a maintenance-station trip flies it or it is away from home; the home salvage reserve of miners stays. When nothing can move the goal says why (`no_room`, `home_reserve`, `daily_cap`...). `accept` lists idle reasons to leave alone. While it is on, `mining-network` stops arming ferries and claimed-system withdrawals itself. `clear_sites` (empty by default; `*` for every belt) lists belts where idle miners mine whatever is left, surplus included: a site stays active, and holds one of the belt's five slots, until every resource on it is gone, so mining the leftovers lets the sites close and survey open fresh ones; when a resource worth mining comes back, the miners move onto it. The vessel's own belt is left to the mining strategy. |
 | `recycle` | off, `min_idle_hours` 24, `max_per_day` 5, `mode` `ask` | Decommissions clear surplus for the refund of about 60 percent: a device idle for the minimum that no job or strategy can use (its idle reason offers no job; a miner a ferry could take is not surplus), in a system with a deployed autofactory. Hubs, relays, beacons, ships, AMI controllers and autofactories are never recycled whatever `never` or `types` say; `never` can only add types. In mode `ask` (default) each device is a decision in the inbox, approve creates one `recycle` job, deny or expiry leaves it alone for seven days; `mode` `auto` acts without asking inside the same bounds. `max_per_day` counts the ledger, approvals included, so a restart cannot lift it. How long a device has been idle is tracked per device (`StatusSince` on `/state.json` devices) and kept across restarts. |
 | `climb` | off, `boards` [fleet, xp, megastructure], `max_prints_per_day` 10 | Works toward the nearest reachable leaderboard rank: the next rank up when the board shows you, else rank 10. Fleet (the board counts active devices) closes by printing the cheapest unlocked device you already field whose cost holds no rares and no volatiles and that Recycle could not scrap as surplus (never mining drones), one at a time on a home autofactory, at most `max_prints_per_day` a day (10 at most, counted from the durable goal job log and spend ledger), never below a `resource-reserve` floor; each print carries a `climb-<unix>` tag. XP closes on its own and spends nothing, so the print budget always goes to the fleet board while it has a gap. The target the top bar shows is the board with the soonest ETA (XP from its measured rate, about an hour after a start), not the smallest raw gap. More prints than the budget, and any megastructure contribution (offered while that board has fewer than ten entries), are decisions, never acted on alone. Recycle keeps running: Climb counts its removals and prints to make up, and Recycle never decommissions a device Climb printed within a week. Every 10 prints it checks, an hour after the last, that your fleet board value rose by at least half of them; if not (or the board does not show you, so the rise cannot be read) it stops with `climb_no_effect` and asks a decision to resume. A megastructure contribution you approve runs as an `ark-contribute` job like one you arm yourself. Nothing in dry-run (it says what it would print); `climb_measuring`, `climb_passive`, `climb_reached`, `climb_checking`, `climb_no_effect`, `daily_cap`, `await_decision`, `below_reserve`... |
-| `keep-supply-line` | on, `sources` [], `filter` [] | The standing cross-system haul as a goal: haul-rearm re-arms it once its remote source has refilled with something you need, exactly as before. Empty `sources` keep the last haul you armed; naming `sources` (remote locations) sets the line here and bounds the refill search to them, and `filter` (with sources) limits the haul to those resources. Off, nothing is re-armed. The goal says what the line does: `supply_line_none`, `supply_line_standing`, `supply_line_hauling`. |
+| `keep-supply-line` | on, `sources` [], `filter` [] | The standing cross-system haul as a goal: haul-rearm re-arms it once its remote source has refilled with something you need, exactly as before. Empty `sources` keep the last haul you armed, plus your salvage planets in other anchored systems; naming `sources` (remote locations) sets the line here and bounds the refill search to them, and `filter` (with sources) limits the haul to those resources. Off, nothing is re-armed. The goal says what the line does: `supply_line_none`, `supply_line_standing`, `supply_line_hauling`. |
+| `colony-scout` | off, `mode` `ask`, `max_per_day` 1 | Riker's colony survey: a world named to him in BobNet `#general` ("Riker, how about <world>?") gets an assessment and a score, and the colony_planet and colony_moon boards keep each account's best. The goal finds candidates among the worlds you have already scanned, with no scanning trips of its own: planets in the habitable zone, rocky (never a gas or ice giant) and free of intelligent or spacefaring life, then their scanned moons. While it is on the poller reads one candidate's location record at most every 10 minutes, on the low-priority share of the request budget and never with under 40 requests left in the minute or during a 429 hold (a moon read before it was scanned is tried again a week later); the records are kept across restarts. Each world is scored out of 100 against Riker's rubric: breathable air (pressure, oxygen, toxicity), gravity near Earth's, a mild temperature, a magnetic field, a day that turns and a living biosphere; no usable atmosphere, advanced life or a giant rules a world out. The scale is the client's own (the record carries neither the host star nor the distance from SOL, both of which Riker weighs). The best world that clears your value on its board by 5 points, was never nominated (nor is the world your board entry names) and was never denied is asked as a `colony_nominate` decision: approve posts the nomination, deny means that world is never proposed again. `mode` `auto` posts without asking. One question and one nomination at a time, at most `max_per_day` (3 at most) a day counted from the kept records, none while the last one waits for Riker's reply (up to 30 minutes), and a post only while the vessel stands in a system where a relay or hub of yours is relaying; nothing in dry-run. Riker's score (or his rejection) is read from BobNet and kept with the world. `/state.json` lists the five best candidates per board under `ColonyCandidates` (score, reasons, nominated, Riker's score). The goal says why it waits: `colony_no_candidate`, `colony_awaiting_reply`, `colony_no_relay`, `colony_posting`, `await_decision`, `daily_cap`. |
 
 `POST /actions/goal` edits one: `id` (the goal), `enabled` (`true`/`false`,
 optional) and `params` (JSON, validated, optional; an unknown field or an
@@ -1064,7 +1180,9 @@ refuses every event.
   adopt, and puts any miner it no longer needs back down at home.
   `trade_expedition` (param: a shop's controller code and location, like
   `043CA0A9@SOL-3-1`) flies a payment basket to a player shop in another
-  system, buys up to five useful worker drones, and comes home. Add
+  system, buys up to five useful worker drones, and comes home. If the shop
+  has nothing worth buying it reloads the basket once; a second trip with
+  nothing bought ends the run and asks for help. Add
   `#device,device` (for example `043CA0A9@SOL-3-1#shield_generator,sensor_array`)
   to buy exactly one of each named device instead, such as a device whose
   blueprint you want. Bought devices cannot leave the shop's system on their
@@ -1100,7 +1218,8 @@ refuses every event.
   clears the directive and asks for help. Clearing the directive yourself
   while the run's devices still exist also raises a help request.
   `fetch-attached` (param: `SYSTEM:device_type`, for example
-  `SOL:belt_surveyor`) brings home devices that cannot cross systems on
+  `SOL:belt_surveyor`, or several types comma-separated, for example
+  `SOL:shield_generator,radiation_shroud`, to carry them on one trip) brings home devices that cannot cross systems on
   their own and do not fit in a hold, such as belt surveyors. It takes an
   idle surge carrier with nothing attached from your home system, checks
   the route with a dry run, flies to where the devices stand, attaches
@@ -1117,6 +1236,31 @@ refuses every event.
   bringing that carrier home and unloading it, and asks for help naming the
   carrier and where it is while it cannot be reached. Your vessel stays put,
   and only you can set it (the copilot cannot).
+  `deliver` moves cargo from one location to another, for example
+  `SOL-3-1>NEARBY-6-L4|5BEEFB2B;carbon=200` (pickup `>` drop-off `|`
+  items separated by `;`, each a device code or `resource=amount`). Build
+  it in the Bridge: open a system, Orders tab, Deliver cargo, choose the
+  pickup, tick the devices and set the amounts to take, give one or more
+  drop-offs, and preview before you confirm. Each order is split by
+  carrier: resources go on an idle, empty cargo freighter, devices that
+  only travel attached go on an idle surge carrier, and stowable devices go
+  in the vessel hold, which is used only when no other job wants the vessel
+  and flies home afterwards. An order with any item that cannot travel is
+  refused whole, with the reason for each item. Each carrier makes as many
+  trips as the order needs and leaves the cargo at the drop-off (deposited,
+  detached, or deployed and left standing). Items that are gone or busy by
+  pickup time are skipped and named in the result. A refused step is
+  retried after ten minutes; the third refusal fails the order, names the
+  step and the items, and asks for help. When the cargo is down, the
+  freighter or surge carrier flies home empty (it stays where it stands
+  only if home cannot be reached, and the result says so). An order
+  waiting for a carrier does not use one of the three running places, and
+  one that makes no progress for 48 hours fails. If an order is cancelled
+  or fails with cargo aboard, SanHolo unloads it at the drop-off, or at
+  home when the drop-off is out of command reach, flies the carrier home,
+  and says where the cargo was left. Help for a stranded carrier is raised
+  once, and again only when something changes. Only you can set it (the
+  copilot cannot).
   `hub-deploy` (param: a target system like `NEARBY`, optionally with a
   Lagrange point: `NEARBY:NEARBY-6-L5`) places a newly printed system
   hub in another system to claim it. It waits until a newly printed hub
@@ -1150,7 +1294,9 @@ refuses every event.
   after the same way as a fetch-attached carrier. Only you can set it.
 - **Creating a second replicant from the Bridge.** Print an empty replicant
   matrix and stow it in a vessel, matrix container or system hub that stands
-  where your own matrix is. Build > Factories then offers **Create a second
+  where your own matrix is (`POST /actions/device` with `command=stow` and
+  `target=<cradle code>`; the target must have stow room and stand at the
+  matrix's location). Build > Factories then offers **Create a second
   replicant** for it. The preview shows both matrices, the cradle and where,
   whether the game's requirements are met, and that it cannot be undone; you
   can name the new replicant, and the order only goes through once you type
@@ -1170,6 +1316,21 @@ refuses every event.
   `curl -X POST -d 'code=<replicant code>' http://localhost:8080/actions/other-replicant`
   (add `&remove=true` to stop). The header names up to two reserved devices;
   past that it shows a count, and hovering lists them.
+- **Looking at another replicant.** Once a replicant is recorded, the
+  header shows a replicant picker. Choosing one opens its own screen and
+  flies the map to the system it stands in, with that system's planets; so
+  does clicking its name on Fleet > Reserved or its marker on the galaxy map,
+  and the screen's Show on map link does the same. In that system view its
+  devices are drawn beside yours in a lighter colour, named after it (click
+  one to open its screen), and a belt it works shows its sites even where
+  your own fleet has never read it.
+  The screen has three tabs: Overview (status, location, errand or station
+  job, when it was last read), Devices (every device it owns, by location,
+  with status, capacity and what carries it) and Stockpile (the resources
+  where it stands). Devices and Stockpile are read from the game when you
+  open the tab, at most once every 5 minutes. The screen is a view only: SanHolo never commands that replicant's
+  devices, and reading its stockpile changes nothing the bot decides.
+  Choosing the main view in the picker returns to the map.
 - **Sending the other replicant on an event errand.** SanHolo can finish a
   location-event delivery for the other replicant without you watching:
   once it arrives in the target system it deploys a stowed beacon straight
@@ -1199,6 +1360,71 @@ refuses every event.
   step, post `resume=true` to restart a stopped errand where it stopped
   (its plan, print history and caps are kept), or post `clear=true` to
   remove it.
+- **Station jobs with the other replicant.** Each colony station posts a job
+  board. SanHolo can take scan jobs ("Scan X and return to station") at one
+  station with another replicant of yours that carries its own survey drone:
+  it waits at the station, reads the board once no job is held and the
+  cooldown is over, accepts the scan job with the most XP, flies to the body,
+  deploys the drone, scans, stows it, flies back, deploys it at the station
+  (the station counts only a drone deployed there) and hands the job in. One
+  job is held at a time. The vessel leaves only once a read shows the drone
+  stowed, and a job is handed in only with the drone out at the station. A
+  step refused three times (or three travels that never arrive) gives the job
+  up; three jobs given up in a day stop the runner with a needs-help alert. A
+  board job whose accept is refused is skipped. A held job of another kind, or
+  from another station, is left to you with a needs-help alert.
+
+  It also takes deploy jobs for one device ("Deploy 1x maintenance_drone at
+  BALEL-3") when the device can be stowed in a vessel: a maintenance,
+  survey or mining drone, or an FTL beacon. Comm satellites and transport
+  drones cannot be stowed or leave their system, so those jobs are left on
+  the board. The bot prints the device at
+  your home autofactory, from your home stockpile, tagged for the job; the
+  bot's own strategies never see a tagged device. The other replicant flies
+  home, takes the device over with `change_owner` (this cannot be undone),
+  stows it, flies to the target, deploys it there and flies back to hand the
+  job in. A device left over from a job given up is used for the next one.
+  A print that lands stowed in your main vessel is put out at home first,
+  and the replicant only leaves once a read shows the device in its own
+  vessel. A print that has not appeared after an hour is sent again; after
+  three prints for one job the job is given up. At most four prints a day: a
+  fifth stops the runner with a needs-help alert.
+
+  It also takes gather jobs ("Gather 80 silicates") of one freighter load
+  (up to 500) when your home stockpile still keeps 2,000 of that resource
+  after the load. The other replicant uses its own cargo freighter: the first
+  gather job prints one at your home autofactory and hands it over with
+  `change_owner` like a deploy job's device (this cannot be undone); later
+  jobs reuse it, found by owner, and never print a second. The freighter
+  goes home with the replicant (sent from the station while still in its
+  comms range), leaves anything else it holds at home (a leftover of the
+  same resource too), loads exactly the ask, flies to the station ahead of
+  the replicant, and unloads there; then the job is handed in. A freighter
+  out of the replicant's reach is never commanded, only the exact load
+  flies, and one that has not arrived two hours after it left counts as a
+  refused step.
+
+  Deliver jobs ("Deliver 124 rares to Al-Kindi Station") work the same way
+  under the same limits, except that the freighter and the replicant fly the
+  load to the other station. Once it is unloaded there the freighter is sent
+  home while it is still in the replicant's comms range. The job is handed in
+  at that station, and the replicant then flies back to its own. A freighter
+  left at the other station by a delivery given up is fetched: the replicant
+  flies to it and sends it home from beside it (at most three travels, within
+  the next job's deadline).
+  Arm it (the
+  replicant must already own the drone; the bot's own replicant is refused); a
+  running bot follows within a minute:
+
+  ```sh
+  san-holo station-jobs -replicant <replicant code> -station tianjin \
+    -location BALEL-OBJ-2 -drone <survey drone code>
+  san-holo station-jobs -off   # turn it off
+  ```
+
+  The station, step, held job, cooldown and jobs done show beside the
+  replicant on Fleet > Reserved. A station's location keeps the vessel there
+  without a beacon.
 - **Sending the other replicant to scout nearby stars.** A scout errand
   looks for a new base around an anchored harbour without you watching. It
   stops the replicant mining, stows a spare beacon into its vessel (flying to
